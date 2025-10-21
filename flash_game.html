@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flash-style: Space Blaster (HTML5 Canvas)</title>
+  <style>
+    html,body{height:100%;margin:0;background:#0b1220;color:#fff;font-family:system-ui,Segoe UI,Roboto}
+    #game{display:block;margin:16px auto;border:6px solid #071029;border-radius:8px;background:linear-gradient(#041023,#08121a)}
+    .ui{width:900px;margin:8px auto;text-align:center}
+    button{padding:8px 12px;border-radius:6px;border:none;background:#1f6f8b;color:white;cursor:pointer}
+    button:active{transform:translateY(1px)}
+    .hint{opacity:.8;font-size:14px}
+  </style>
+</head>
+<body>
+  <div class="ui">
+    <h2>Flash-style game — Space Blaster</h2>
+    <div class="hint">Dùng phím ← → để di chuyển, Space để bắn. Nhấn Play để bắt đầu.</div>
+    <button id="btnPlay">Play / Restart</button>
+  </div>
+
+  <canvas id="game" width="900" height="600"></canvas>
+
+  <script>
+  // --- Simple Flash-like game implemented in one HTML file ---
+  // Player at bottom, move left/right, shoot bullets upward.
+  // Enemies spawn from top and move down. Collisions increase score.
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Game state
+  let keys = {};
+  let running = false;
+  let lastTime = 0;
+  let spawnTimer = 0;
+  let score = 0;
+  let level = 1;
+  let highScore = 0;
+
+  // Player
+  const player = {
+    x: W/2,
+    y: H - 60,
+    w: 48,
+    h: 24,
+    speed: 360, // px / sec
+    cooldown: 0,
+    color: '#66f'
+  };
+
+  // Arrays
+  let bullets = [];
+  let enemies = [];
+  let particles = [];
+
+  // Controls
+  window.addEventListener('keydown', (e)=>{keys[e.code]=true});
+  window.addEventListener('keyup', (e)=>{keys[e.code]=false});
+
+  document.getElementById('btnPlay').addEventListener('click', ()=>start());
+
+  function start(){
+    running = true;
+    score = 0; level = 1; spawnTimer = 0; bullets = []; enemies = []; particles = [];
+    player.x = W/2; player.cooldown = 0;
+    lastTime = performance.now();
+    loop(lastTime);
+  }
+
+  function gameOver(){
+    running = false;
+    highScore = Math.max(highScore, score);
+    // show message overlay
+    ctx.fillStyle = 'rgba(2,2,8,0.6)';
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#fff';
+    ctx.font = '36px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', W/2, H/2 - 12);
+    ctx.font = '18px system-ui';
+    ctx.fillText(`Score: ${score}  —  High: ${highScore}`, W/2, H/2 + 18);
+    ctx.fillText('Nhấn Play để chơi lại', W/2, H/2 + 54);
+  }
+
+  function spawnEnemy(){
+    const size = 28 + Math.random()*24;
+    const x = 40 + Math.random()*(W-80);
+    const speed = 40 + Math.random()*60 + level*10;
+    const hp = Math.ceil((size-20)/10) + level-1;
+    enemies.push({x, y: -size, w: size, h: size, speed, hp});
+  }
+
+  function shoot(){
+    const now = performance.now();
+    if(player.cooldown > 0) return;
+    bullets.push({x: player.x, y: player.y-18, r:6, speed: 520});
+    player.cooldown = 220; // ms
+  }
+
+  function rectColl(a,b){
+    return a.x - a.w/2 < b.x + b.w/2 && a.x + a.w/2 > b.x - b.w/2 && a.y - a.h/2 < b.y + b.h/2 && a.y + a.h/2 > b.y - b.h/2;
+  }
+
+  function circleRectColl(circle, rect){
+    // approximate
+    const rx = rect.x - rect.w/2; const ry = rect.y - rect.h/2;
+    const cx = Math.max(rx, Math.min(circle.x, rx+rect.w));
+    const cy = Math.max(ry, Math.min(circle.y, ry+rect.h));
+    const dx = circle.x - cx; const dy = circle.y - cy;
+    return dx*dx + dy*dy <= circle.r*circle.r;
+  }
+
+  function spawnExplosion(x,y,count=14){
+    for(let i=0;i<count;i++){
+      particles.push({x,y,vx:(Math.random()-0.5)*260, vy:(Math.random()-0.8)*260, life:500 + Math.random()*600, size:2+Math.random()*3});
+    }
+  }
+
+  function update(dt){
+    // player movement
+    const move = (keys['ArrowLeft']? -1:0) + (keys['ArrowRight']? 1:0);
+    player.x += move * player.speed * dt;
+    if(player.x < 28) player.x = 28;
+    if(player.x > W-28) player.x = W-28;
+
+    // shooting
+    if(keys['Space']) shoot();
+    if(player.cooldown>0) player.cooldown -= dt*1000;
+
+    // bullets
+    for(let i=bullets.length-1;i>=0;i--){
+      bullets[i].y -= bullets[i].speed * dt;
+      if(bullets[i].y < -20) bullets.splice(i,1);
+    }
+
+    // enemies
+    for(let i=enemies.length-1;i>=0;i--){
+      enemies[i].y += enemies[i].speed * dt;
+      if(enemies[i].y > H + 40){
+        // enemy passed -> damage / end
+        enemies.splice(i,1);
+        // small penalty
+        score = Math.max(0, score - Math.floor(level*2));
+      }
+    }
+
+    // collisions bullet <-> enemy
+    for(let i=enemies.length-1;i>=0;i--){
+      const e = enemies[i];
+      for(let j=bullets.length-1;j>=0;j--){
+        const b = bullets[j];
+        if(circleRectColl(b, {x:e.x,y:e.y,w:e.w,h:e.h})){
+          bullets.splice(j,1);
+          e.hp -= 1;
+          spawnExplosion(b.x,b.y,6);
+          if(e.hp <= 0){
+            spawnExplosion(e.x,e.y,20);
+            score += Math.floor(e.w/6) + level*2;
+            enemies.splice(i,1);
+            break;
+          }
+        }
+      }
+    }
+
+    // enemy <-> player
+    for(let i=enemies.length-1;i>=0;i--){
+      const e = enemies[i];
+      const playerRect = {x:player.x, y:player.y, w:player.w, h:player.h};
+      if(rectColl({...e, x:e.x, y:e.y, w:e.w, h:e.h}, playerRect)){
+        // hit -> game over
+        spawnExplosion(player.x, player.y, 50);
+        running = false;
+        setTimeout(gameOver, 50);
+        return;
+      }
+    }
+
+    // particles
+    for(let i=particles.length-1;i>=0;i--){
+      const p = particles[i];
+      p.vy += 600 * dt; // gravity-ish
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.life -= dt*1000;
+      if(p.life <= 0) particles.splice(i,1);
+    }
+
+    // spawn logic
+    spawnTimer += dt*1000;
+    const spawnInterval = Math.max(300, 1000 - level*60);
+    if(spawnTimer > spawnInterval){
+      spawnTimer = 0;
+      spawnEnemy();
+    }
+
+    // level up
+    if(score > level*150){ level++; }
+  }
+
+  function drawBackground(){
+    // star field
+    ctx.fillStyle = '#061024';
+    ctx.fillRect(0,0,W,H);
+    // simple stars using random seeded pattern
+    for(let i=0;i<120;i++){
+      const sx = (i*53)%W; const sy = ((i*89)+ (i%7*30))%H;
+      ctx.fillStyle = (i%7===0)?'rgba(255,255,255,0.9)':'rgba(255,255,255,0.18)';
+      ctx.fillRect(sx, sy, (i%11===0)?2:1, (i%11===0)?2:1);
+    }
+  }
+
+  function draw(){
+    // clear + background
+    drawBackground();
+
+    // HUD
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(8,8,240,58);
+    ctx.fillStyle = '#fff';
+    ctx.font = '18px system-ui';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Score: ${score}`, 16, 30);
+    ctx.fillText(`Level: ${level}`, 16, 54);
+    ctx.fillText(`High: ${highScore}`, 132, 30);
+
+    // player (simple ship)
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    // ship body
+    ctx.fillStyle = player.color;
+    roundRect(ctx, -player.w/2, -player.h/2, player.w, player.h, 6);
+    ctx.fill();
+    // cockpit
+    ctx.fillStyle = '#0ff';
+    ctx.beginPath();
+    ctx.ellipse(0, -4, 10, 6, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+
+    // bullets
+    for(const b of bullets){
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI*2);
+      ctx.fillStyle = '#ffd966';
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.2)';
+      ctx.fillRect(b.x-1, b.y-10, 2, 6);
+    }
+
+    // enemies
+    for(const e of enemies){
+      ctx.save();
+      ctx.translate(e.x, e.y);
+      ctx.fillStyle = '#f45';
+      // jagged alien-ish poly
+      ctx.beginPath();
+      ctx.moveTo(-e.w/2, e.h/2);
+      ctx.quadraticCurveTo(-e.w/2, -e.h/2, 0, -e.h/3);
+      ctx.quadraticCurveTo(e.w/2, -e.h/2, e.w/2, e.h/2);
+      ctx.closePath();
+      ctx.fill();
+      // hp bar
+      ctx.fillStyle = '#000';
+      ctx.fillRect(-e.w/2, -e.h/2 - 8, e.w, 5);
+      ctx.fillStyle = '#0f0';
+      const frac = Math.max(0, e.hp / (1 + Math.floor(e.w/20) + level-1));
+      ctx.fillRect(-e.w/2+1, -e.h/2 - 7, (e.w-2)*frac, 3);
+      ctx.restore();
+    }
+
+    // particles
+    for(const p of particles){
+      ctx.fillStyle = 'rgba(255,200,60,0.9)';
+      ctx.fillRect(p.x, p.y, p.size, p.size);
+    }
+
+    // bottom hint
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fillRect(0, H-28, W, 28);
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = '13px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('Space Blaster — kiểu game Flash cổ điển (HTML5)', W/2, H-8);
+  }
+
+  function loop(now){
+    if(!running) return;
+    const dt = Math.min(0.05, (now - lastTime)/1000);
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // small util: rounded rect path
+  function roundRect(ctx,x,y,w,h,r){
+    if(w<2*r) r=w/2; if(h<2*r) r=h/2;
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  // start paused with a demo animation
+  (function demo(){
+    // spawn a few enemies for a visual demo
+    for(let i=0;i<6;i++) spawnEnemy();
+    let t0 = performance.now();
+    function dloop(t){
+      const dt = (t - t0)/1000; t0 = t;
+      // move enemies slowly for demo
+      for(const e of enemies) e.y += 10*dt;
+      draw();
+      if(running) return;
+      requestAnimationFrame(dloop);
+    }
+    requestAnimationFrame(dloop);
+  })();
+
+  // keyboard convenience: focus
+  canvas.addEventListener('click', ()=>canvas.focus());
+  canvas.setAttribute('tabindex',0);
+
+  </script>
+</body>
+</html>
